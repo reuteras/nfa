@@ -80,15 +80,15 @@ Below is an example output from the pcap 2021-09-22-Squirrelwaffle-with-Qakbot-a
 
 WARNING! This is a test.
 
-The following is a quick and dirty test to put nfa into a Docker container. Build it with:
+The following is a quick and dirty test to put nfa into a Docker container. The image is built from the local checkout, with the dependencies in `uv.lock`. Build it with:
 
     sudo docker build --tag=nfa .
 
-Copy the default configuration and change the default values.
+Copy the default configuration and change the default values. `config.ini` is not copied into the image; mount it when you run the container.
 
     cp config-default.ini config.ini
     $EDITOR config.ini
 
-Run the container with the following command.
+Run the container with the following command. The app runs in `/app` and reads `/app/config.ini`.
 
-    sudo docker run --rm --name nfa -v "$PWD/config.ini":/nfa/config.ini -p 5001:5001 nfa
+    sudo docker run --rm --name nfa -v "$PWD/config.ini":/app/config.ini:ro -p 5001:5001 nfa
