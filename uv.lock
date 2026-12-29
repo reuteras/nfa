@@ -649,6 +649,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "nfstream" },
     { name = "pydantic-settings" },
+    { name = "python-dateutil" },
     { name = "requests" },
     { name = "uvicorn", extra = ["standard"] },
 ]
@@ -665,6 +666,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.168.3" },
     { name = "nfstream", specifier = ">=5.1.0" },
     { name = "pydantic-settings", specifier = ">=2.16.4" },
+    { name = "python-dateutil", specifier = ">=4.0.0" },
     { name = "requests", specifier = ">=2.32.5" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.58.0" },
 ]

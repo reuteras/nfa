@@ -2,12 +2,13 @@
 """nfa - nfstream for Arkime."""
 
 import configparser
-import hashlib
 import json
 import logging
 import os
 import re
 import sys
+import tempfile
+import threading
 import typing
 import urllib.parse as ul
 from pathlib import Path
@@ -33,6 +34,9 @@ config.read("config.ini")
 session = requests.Session()
 session.verify = False
 disable_warnings(category=InsecureRequestWarning)
+
+# NFStreamer forks worker processes; only run one at a time.
+nfstream_lock = threading.Lock()
 
 
 class _JsonFormatter(logging.Formatter):
@@ -141,8 +145,11 @@ app.mount("/static", StaticFiles(directory="static"), name="static")
 
 def date_to_timestamp(parsetime):
     """Return unix timestamp from ISO 8601 date."""
-    parsed_time = dp.parse(parsetime)
-    timestamp = int(parsed_time.timestamp())
+    try:
+        parsed_time = dp.parse(parsetime)
+        timestamp = int(parsed_time.timestamp())
+    except (ValueError, OverflowError) as error:
+        raise HTTPException(status_code=400, detail="Invalid date: " + parsetime) from error
     return str(timestamp)
 
 
@@ -155,15 +162,22 @@ def clean_root_id(input_id):
     return input_id
 
 
-def _generate_pcap_filename(node: str, rootid: str) -> str:
-    """Generate a safe filename from node and rootid using hash.
+def _node_url(node: str) -> str:
+    """Return the base url for an Arkime node.
 
-    This avoids any path injection vulnerabilities by not using user
-    input directly in the filename.
+    The node name comes from the request, so only allow host name characters. Otherwise it could
+    change which host the request, including the Arkime credentials, is sent to.
     """
-    combined = f"{node}:{rootid}"
-    file_hash = hashlib.sha256(combined.encode()).hexdigest()[:16]
-    return f"pcap_{file_hash}.pcap"
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", node):
+        raise HTTPException(status_code=400, detail="Invalid node name")
+    return settings.api_proto + node + settings.api_domain + ":" + settings.api_port
+
+
+def _single_url() -> str:
+    """Return api_url, with api_port added if the url doesn't already have a port."""
+    if ul.urlsplit(settings.api_url).port is None:
+        return settings.api_url + ":" + settings.api_port
+    return settings.api_url
 
 
 def query_arkime(start, stop, query, field):
@@ -183,12 +197,16 @@ def query_arkime(start, stop, query, field):
     )
 
     logger.debug("Querying Arkime: field=%s query=%s username=%s", field, query, settings.api_username)
-    if settings.api_multi:
-        result = requests.get(
-            query_url, verify=False, timeout=60, auth=HTTPBasicAuth(settings.api_username, settings.api_password)
-        )
-    else:
-        result = requests.get(query_url, verify=False, timeout=60)
+    try:
+        if settings.api_multi:
+            result = requests.get(
+                query_url, verify=False, timeout=60, auth=HTTPBasicAuth(settings.api_username, settings.api_password)
+            )
+        else:
+            result = requests.get(query_url, verify=False, timeout=60)
+    except requests.RequestException as error:
+        logger.error("Arkime query failed for query=%s: %s", query, error)
+        raise HTTPException(status_code=503, detail="Failed to query Arkime") from error
     if result.status_code != requests.codes.ok:
         www_auth = result.headers.get("WWW-Authenticate", "not present")
         logger.error(
@@ -203,12 +221,9 @@ def query_arkime(start, stop, query, field):
 
 def get_rootid_from_sessionid(start, stop, session_id):
     """If there is a rootid for the id return that."""
-    root_id = query_arkime(start, stop, "id == " + session_id, "rootId")
+    root_id = query_arkime(start, stop, "id == " + session_id, "rootId").strip()
 
-    if root_id == "":
-        root_id = session_id
-
-    return root_id.strip()
+    return root_id or session_id
 
 
 def _fetch_pcap(base_url, start, stop, query):
@@ -237,44 +252,33 @@ def _pcap_response_ok(response, query):
 
 
 def retrive_pcap_from_sessionid(time_range, node, rootid, session_id=None, limit=2000):
-    """Retrieve pcap for id and and save as <id>.pcap in tempdir."""
+    """Retrieve pcap for id and save it as a unique file in tempdir. The caller removes the file."""
     start, stop = time_range
-    # Generate a safe filename that doesn't depend on user input
-    filename = _generate_pcap_filename(node, rootid)
-    pcap_file = Path(settings.api_tempdir) / filename
+    if settings.api_pcap_url:
+        base_url = settings.api_pcap_url
+    elif settings.api_multi:
+        base_url = _node_url(node)
+    else:
+        base_url = _single_url()
+    base_url += "/sessions.pcap?length=" + str(limit)
 
-    if not pcap_file.is_file():
-        if settings.api_pcap_url:
-            base_url = settings.api_pcap_url + "/sessions.pcap?length=" + str(limit)
-        elif settings.api_multi:
-            base_url = (
-                settings.api_proto
-                + node
-                + settings.api_domain
-                + ":"
-                + settings.api_port
-                + "/sessions.pcap?length="
-                + str(limit)
-            )
-        else:
-            base_url = settings.api_url + ":" + settings.api_port + "/sessions.pcap?length=" + str(limit)
+    logger.debug("Fetching PCAP for rootid=%s node=%s", rootid, node)
+    query = "rootId == " + rootid
+    pcap_data = _fetch_pcap(base_url, start, stop, query)
 
-        logger.debug("Fetching PCAP for rootid=%s node=%s", rootid, node)
-        query = "rootId == " + rootid
+    if not _pcap_response_ok(pcap_data, query) and session_id:
+        query = "id == " + session_id
+        logger.warning("rootId query failed, retrying with %s", query)
         pcap_data = _fetch_pcap(base_url, start, stop, query)
 
-        if not _pcap_response_ok(pcap_data, query) and session_id:
-            query = "id == " + session_id
-            logger.warning("rootId query failed, retrying with %s", query)
-            pcap_data = _fetch_pcap(base_url, start, stop, query)
+    if not _pcap_response_ok(pcap_data, query):
+        logger.error("PCAP download failed for rootid=%s session_id=%s: HTTP %s", rootid, session_id, pcap_data.status_code)
+        raise HTTPException(status_code=503, detail="Arkime returned no PCAP data (files may have been purged)")
 
-        if not _pcap_response_ok(pcap_data, query):
-            logger.error("PCAP download failed for rootid=%s session_id=%s: HTTP %s", rootid, session_id, pcap_data.status_code)
-            raise HTTPException(status_code=503, detail="Arkime returned no PCAP data (files may have been purged)")
-
-        logger.info("PCAP saved: %s (%d bytes)", pcap_file, len(pcap_data.content))
-        pcap_file.write_bytes(pcap_data.content)
-    return pcap_file
+    with tempfile.NamedTemporaryFile(dir=settings.api_tempdir, suffix=".pcap", delete=False) as output:
+        output.write(pcap_data.content)
+    logger.info("PCAP saved: %s (%d bytes)", output.name, len(pcap_data.content))
+    return Path(output.name)
 
 
 def get_nfstream_info(input_id, iso_start, iso_stop, node):
@@ -289,40 +293,42 @@ def get_nfstream_info(input_id, iso_start, iso_stop, node):
     pcap_file = retrive_pcap_from_sessionid((start, stop), node, root_id, session_id, 30)
 
     try:
-        stream = NFStreamer(
-            str(pcap_file),
-            decode_tunnels=True,
-            bpf_filter=None,
-            promiscuous_mode=True,
-            snapshot_length=1536,
-            idle_timeout=120,
-            active_timeout=1800,
-            accounting_mode=0,
-            udps=None,
-            n_dissections=20,
-            statistical_analysis=False,
-            splt_analysis=0,
-            n_meters=0,
-            performance_report=0,
-        )
+        with nfstream_lock:
+            stream = NFStreamer(
+                str(pcap_file),
+                decode_tunnels=True,
+                bpf_filter=None,
+                promiscuous_mode=True,
+                snapshot_length=1536,
+                idle_timeout=120,
+                active_timeout=1800,
+                accounting_mode=0,
+                udps=None,
+                n_dissections=20,
+                statistical_analysis=False,
+                splt_analysis=0,
+                n_meters=0,
+                performance_report=0,
+            )
+            # The pcap is read when iterating, so errors in the file show up here
+            for flow in stream:
+                # NFlow is not a dict and is not iterable; keys() returns its attribute names
+                flow_keys = flow.keys()
+                for key in flow_keys:
+                    nfstream_result[key] = getattr(flow, key)
+                # Should only be one flow so break
+                break
     except Exception as exc:
         logger.error("NFStreamer failed for %s: %s", pcap_file, exc)
         raise HTTPException(status_code=404, detail="NFStreamer failed: " + str(exc)) from exc
-
-    for flow in stream:
-        # NFlow is not a dict and is not iterable; keys() returns its attribute names
-        flow_keys = flow.keys()
-        for key in flow_keys:
-            nfstream_result[key] = getattr(flow, key)
-        # Should only be one flow so break
-        break
+    finally:
+        pcap_file.unlink(missing_ok=True)
 
     logger.debug("NFStreamer returned %d fields for id=%s", len(nfstream_result), input_id)
-    pcap_file.unlink()
     return nfstream_result
 
 
-# Handle urls.
+# Handle urls. The rootid handlers block, so they are plain functions that FastAPI runs in threads.
 
 
 @app.get("/")
@@ -332,14 +338,14 @@ async def root():
         {
             "message": "Get nfstream result for one rootid from Arkime.",
             "Basic json": "/rootid/<rootid>",
-            "Prettyprint json": "/visual_json/<rootid>",
+            "Prettyprint json": "/visual_rootid/<rootid>",
             "FastAPI": "/docs",
         }
     )
 
 
 @app.get("/rootid/{input_id}")
-async def get_rootid(
+def get_rootid(
     input_id: str,
     iso_start: str = "1970-01-01T00:00:00.000Z",
     iso_stop: str = "2100-12-31T23:59:59.000Z",
@@ -352,7 +358,7 @@ async def get_rootid(
 
 
 @app.get("/visual_rootid/{input_id}")
-async def get_visual_rootid(
+def get_visual_rootid(
     input_id: str,
     iso_start: str = "1970-01-01T00:00:00.000Z",
     iso_stop: str = "2100-12-31T23:59:59.000Z",

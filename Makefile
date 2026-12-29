@@ -1,22 +1,18 @@
-install: environment install-packages static tmp
+install: install-packages static tmp
 
 all: run
 
 apt-install:
-	sudo apt install -y python3-venv curl
-
-environment:
-	python3 -m venv .venv
+	sudo apt install -y curl
 
 install-packages:
-	. .venv/bin/activate && python3 -m pip install -U pip
-	. .venv/bin/activate && python3 -m pip install -U -r requirements.txt
+	uv sync --frozen
 
 static:
 	mkdir -p static
-	cd static && curl -O -s https://cdn.jsdelivr.net/npm/swagger-ui-dist@3/swagger-ui-bundle.js
-	cd static && curl -O -s https://cdn.jsdelivr.net/npm/swagger-ui-dist@3/swagger-ui.css
-	cd static && curl -O -s https://cdn.jsdelivr.net/npm/redoc@next/bundles/redoc.standalone.js
+	cd static && curl -fsSLO https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.18.2/swagger-ui-bundle.js
+	cd static && curl -fsSLO https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.18.2/swagger-ui.css
+	cd static && curl -fsSLO https://cdn.jsdelivr.net/npm/redoc@2.1.5/bundles/redoc.standalone.js
 
 tmp:
 	mkdir -p tmp
