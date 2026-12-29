@@ -4,13 +4,11 @@ This is nfa or [nfstream](https://www.nfstream.org/) for [Arkime](https://www.ar
 
 ## Installation
 
-If you don't have python3.10 and python3.10-venv installed you can use **make apt-install** to install them and curl used to get static files.
+You need [uv](https://docs.astral.sh/uv/) and curl, which is used to get static files. You can use **make apt-install** to install curl.
 
 Install required Python packages and get local copies of swagger and redoc by running.
 
     make install
-
-The **install** targets comments one line in the nfstream source code to make everything work. If you have a better solution please create an [issue](https://github.com/ansv46/nfa/issues) on GitHub.
 
 Copy the default configuration and change the default values.
 
@@ -30,7 +28,7 @@ Or for development bind to 127.0.0.1 and do dynamic reloads based on changed fil
 Enable it via Wise or config.ini.
 
     [right-click]
-    NFA=url:http://<hostname>:5001/visual_rootid/%ID%?start=%ISOSTART%&stop=%ISOSTOP%&node=%NODE%;name:nfa;category:ip
+    NFA=url:http://<hostname>:5001/visual_rootid/%ID%?iso_start=%ISOSTART%&iso_stop=%ISOSTOP%&node=%NODE%;name:nfa;category:ip
 
 ## Example output
 

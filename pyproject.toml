@@ -9,6 +9,7 @@ dependencies = [
     "fastapi>=0.168.3",
     "nfstream>=5.1.0",
     "pydantic-settings>=2.16.4",
+    "python-dateutil>=4.0.0",
     "requests>=2.32.5",
     "uvicorn[standard]>=0.58.0",
 ]
