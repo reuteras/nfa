@@ -74,6 +74,13 @@ Below is an example output from the pcap 2021-09-22-Squirrelwaffle-with-Qakbot-a
         "content_type":"text/html"
     }
 
+## Tests
+
+The unit tests need no Arkime server. They run nfstream on a small generated capture file, and don't read `config.ini`:
+
+    uv sync --locked
+    uv run python -m unittest discover -s tests -v
+
 ## Docker
 
 WARNING! This is a test.
